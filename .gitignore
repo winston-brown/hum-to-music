@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv
+pip-log.txt
+
+# Node
+node_modules/
+dist/
+*.log
+npm-debug.log*
+
+# Audio / uploads
+uploads/
+generated/
+*.wav
+*.mp3
+*.webm
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
