@@ -47,9 +47,25 @@ The frontend will be available at `http://localhost:5173`.
 | Generator | ID | Needs API Key | Status |
 |-----------|----|---------------|--------|
 | Mock Harmonizer | `mock` | No | Works offline. Layers octaves + reverb for instant testing |
+| **Fal.ai Stable Audio** | `fal-stable-audio` | Yes | High-quality stereo audio up to 47s |
+| **Fal.ai MusicGen** | `fal-musicgen` | Yes | Meta's text-to-music model |
+| **Fal.ai MAGNeT** | `fal-magnet` | Yes | Fast Meta MAGNeT text-to-music |
+| **Fal.ai AudioGen** | `fal-audiogen` | Yes | Meta's text-to-sound-effects model |
+| **Fal.ai Riffusion** | `fal-riffusion` | Yes | Spectrogram diffusion for music |
 | ElevenLabs | `elevenlabs` | Yes | Stub — implement API call when you have access |
 | Suno AI | `suno` | Yes | Stub — implement API call when you have access |
 | Google Lyria | `lyria` | Yes | Stub — not yet publicly available |
+
+### Fal.ai Setup
+
+1. Get a free API key at [fal.ai/dashboard/keys](https://fal.ai/dashboard/keys)
+2. Set it in your environment:
+   ```bash
+   export FAL_API_KEY="your_key_here"
+   ```
+3. Select any Fal.ai model from the frontend dropdown
+
+The Fal.ai router submits jobs via Fal's queue API, polls for completion, and downloads the generated audio automatically. Duration is derived from your recording length (capped per model).
 
 ### Adding a Real Generator
 

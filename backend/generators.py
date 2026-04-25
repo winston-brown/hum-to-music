@@ -214,6 +214,203 @@ class LyriaGenerator(BaseGenerator):
         )
 
 
+# ─── Fal.ai Model Router ─────────────────────────────────────────────────────
+class FalGenerator(BaseGenerator):
+    """
+    Fal.ai model router for music & audio generation.
+    Requires FAL_API_KEY env var.
+    Supports multiple models: stable-audio, musicgen, magnet, audiogen, riffusion.
+    """
+
+    requires_api_key = True
+
+    # Available Fal.ai audio/music models
+    FAL_MODELS = {
+        "fal-stable-audio": {
+            "endpoint": "fal-ai/stable-audio",
+            "name": "Stable Audio Open",
+            "description": "High-quality stereo audio generation up to 47s via Fal.ai",
+            "default_duration": 10,
+        },
+        "fal-musicgen": {
+            "endpoint": "fal-ai/musicgen",
+            "name": "MusicGen (Meta)",
+            "description": "Meta's text-to-music generation model via Fal.ai",
+            "default_duration": 10,
+        },
+        "fal-magnet": {
+            "endpoint": "fal-ai/magnet",
+            "name": "MAGNeT (Meta)",
+            "description": "Fast Meta MAGNeT text-to-music via Fal.ai",
+            "default_duration": 10,
+        },
+        "fal-audiogen": {
+            "endpoint": "fal-ai/audiogen",
+            "name": "AudioGen (Meta)",
+            "description": "Meta's text-to-sound-effects model via Fal.ai",
+            "default_duration": 10,
+        },
+        "fal-riffusion": {
+            "endpoint": "fal-ai/riffusion",
+            "name": "Riffusion",
+            "description": "Spectrogram diffusion for music generation via Fal.ai",
+            "default_duration": 10,
+        },
+    }
+
+    def __init__(self, model_key: str):
+        config = self.FAL_MODELS[model_key]
+        self._id = model_key
+        self._name = config["name"]
+        self._description = config["description"]
+        self.endpoint = config["endpoint"]
+        self.default_duration = config["default_duration"]
+
+    @property
+    def id(self) -> str:
+        return self._id
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def description(self) -> str:
+        return self._description
+
+    def _build_payload(self, prompt: str, duration: int) -> dict:
+        """Build model-specific payload."""
+        if self.endpoint == "fal-ai/stable-audio":
+            return {
+                "prompt": prompt or "melodic instrumental music",
+                "negative_prompt": "low quality, noisy, distorted",
+                "seconds_total": min(duration, 47),
+                "steps": 100,
+                "cfg_scale": 7,
+            }
+        elif self.endpoint in ("fal-ai/musicgen", "fal-ai/magnet"):
+            return {
+                "prompt": prompt or "melodic instrumental music",
+                "duration": min(duration, 30),
+                "top_k": 250,
+                "top_p": 0.0,
+                "temperature": 1.0,
+                "guidance_scale": 3.0,
+            }
+        elif self.endpoint == "fal-ai/audiogen":
+            return {
+                "prompt": prompt or "musical sound",
+                "duration": min(duration, 10),
+                "top_k": 250,
+                "top_p": 0.0,
+                "temperature": 1.0,
+                "guidance_scale": 3.0,
+            }
+        elif self.endpoint == "fal-ai/riffusion":
+            return {
+                "prompt": prompt or "melodic instrumental music",
+                "num_inference_steps": 50,
+            }
+        else:
+            return {"prompt": prompt or "music"}
+
+    def _extract_audio_url(self, result: dict) -> str:
+        """Extract audio URL from model-specific result."""
+        # Try common result shapes across Fal.ai models
+        if "audio_file" in result:
+            return result["audio_file"]["url"] if isinstance(result["audio_file"], dict) else result["audio_file"]
+        if "audio" in result:
+            return result["audio"]["url"] if isinstance(result["audio"], dict) else result["audio"]
+        if "audio_url" in result:
+            return result["audio_url"]
+        if "output" in result and isinstance(result["output"], dict):
+            return self._extract_audio_url(result["output"])
+        # Fallback: look for any key ending in _url or containing audio
+        for key, value in result.items():
+            if isinstance(value, str) and (value.endswith(".wav") or value.endswith(".mp3") or value.endswith(".flac")):
+                return value
+            if isinstance(value, dict) and "url" in value:
+                url = value["url"]
+                if isinstance(url, str) and (".wav" in url or ".mp3" in url or ".flac" in url):
+                    return url
+        raise RuntimeError(f"Could not find audio URL in Fal.ai response: {result}")
+
+    def generate(
+        self,
+        input_path: str,
+        audio_array: np.ndarray,
+        sample_rate: int,
+        prompt: str,
+        output_dir: str,
+    ) -> str:
+        import httpx
+        import time
+
+        api_key = os.getenv("FAL_API_KEY")
+        if not api_key:
+            raise RuntimeError("FAL_API_KEY not set. Get one at https://fal.ai/dashboard/keys")
+
+        # Derive duration from input audio (capped per model)
+        duration = int(len(audio_array) / sample_rate)
+        if duration < 3:
+            duration = self.default_duration
+
+        payload = self._build_payload(prompt, duration)
+        queue_url = f"https://queue.fal.run/{self.endpoint}"
+        headers = {
+            "Authorization": f"Key {api_key}",
+            "Content-Type": "application/json",
+        }
+
+        # 1. Submit to queue
+        with httpx.Client(timeout=30.0) as client:
+            resp = client.post(queue_url, json=payload, headers=headers)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Fal.ai queue submission failed: {resp.status_code} {resp.text}")
+            queue_data = resp.json()
+            request_id = queue_data.get("request_id")
+            if not request_id:
+                raise RuntimeError(f"No request_id in Fal.ai response: {queue_data}")
+
+            # 2. Poll for completion
+            status_url = f"{queue_url}/requests/{request_id}/status"
+            result_url = f"{queue_url}/requests/{request_id}"
+            max_wait = 300  # 5 minutes max
+            poll_interval = 2
+            elapsed = 0
+
+            while elapsed < max_wait:
+                status_resp = client.get(status_url, headers=headers)
+                if status_resp.status_code == 200:
+                    status_data = status_resp.json()
+                    status = status_data.get("status", "").upper()
+                    if status == "COMPLETED":
+                        break
+                    elif status == "FAILED":
+                        raise RuntimeError(f"Fal.ai generation failed: {status_data}")
+                time.sleep(poll_interval)
+                elapsed += poll_interval
+            else:
+                raise RuntimeError("Fal.ai generation timed out after 5 minutes")
+
+            # 3. Fetch result
+            result_resp = client.get(result_url, headers=headers)
+            if result_resp.status_code != 200:
+                raise RuntimeError(f"Fal.ai result fetch failed: {result_resp.status_code} {result_resp.text}")
+            result = result_resp.json()
+
+            # 4. Download audio
+            audio_url = self._extract_audio_url(result)
+            audio_resp = client.get(audio_url, timeout=60.0)
+            if audio_resp.status_code != 200:
+                raise RuntimeError(f"Failed to download generated audio: {audio_resp.status_code}")
+
+            out_path = self._output_path(output_dir, suffix=".wav")
+            with open(out_path, "wb") as f:
+                f.write(audio_resp.content)
+            return out_path
+
+
 # ─── Registry ──────────────────────────────────────────────────────────────────
 GENERATORS: dict[str, BaseGenerator] = {
     g.id: g
@@ -222,6 +419,10 @@ GENERATORS: dict[str, BaseGenerator] = {
         ElevenLabsGenerator(),
         SunoGenerator(),
         LyriaGenerator(),
+        *[
+            FalGenerator(model_key)
+            for model_key in FalGenerator.FAL_MODELS.keys()
+        ],
     ]
 }
 
